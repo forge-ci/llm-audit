@@ -439,7 +439,7 @@ def read_session(path: Path, kind: str = "main", since: datetime | None = None) 
 def _usage_from(raw: dict[str, Any]) -> Usage:
     def as_int(key: str) -> int:
         value = raw.get(key)
-        return int(value) if isinstance(value, (int, float)) else 0
+        return int(value) if isinstance(value, int | float) else 0
 
     cache_read = as_int("cache_read_input_tokens")
     cache_write = as_int("cache_creation_input_tokens")
@@ -757,13 +757,13 @@ def from_dict(raw: dict[str, Any]) -> SessionReport:
 
     def d_int(key: str) -> int:
         value = raw.get(key)
-        return int(value) if isinstance(value, (int, float)) else 0
+        return int(value) if isinstance(value, int | float) else 0
 
     def d_dict(key: str) -> dict[str, int]:
         value = raw.get(key)
         if not isinstance(value, dict):
             return {}
-        return {str(k): int(v) for k, v in value.items() if isinstance(v, (int, float))}
+        return {str(k): int(v) for k, v in value.items() if isinstance(v, int | float)}
 
     def d_any(key: str) -> dict[str, Any]:
         value = raw.get(key)

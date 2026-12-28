@@ -124,7 +124,7 @@ def evaluate(
     # `Any` from dict.get() keeps `None` in the union and defeats the narrowing
     delta: object = previous.get("avoidable_pct")
     previous_pct = 0.0
-    if isinstance(delta, (int, float)):
+    if isinstance(delta, int | float):
         previous_pct = float(delta)
     rose = gate.avoidable_pct - previous_pct
     # a rise can only be judged against a baseline; on the first run there is
