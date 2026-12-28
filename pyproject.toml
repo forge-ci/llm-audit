@@ -24,7 +24,7 @@ Homepage = "https://github.com/forge-ci/llm-audit"
 
 [dependency-groups]
 dev = [
-    "basedpyright>=1.20.0",
+    "pyrighter @ https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
     "pytest>=8.0.0",
     "ruff>=0.8.0",
 ]
@@ -46,7 +46,7 @@ select = ["E", "F", "I", "UP", "B", "C901", "RUF100"]
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
-[tool.basedpyright]
+[tool.pyrighter]
 include = ["src", "tests"]
 exclude = [
     "**/.venv",
