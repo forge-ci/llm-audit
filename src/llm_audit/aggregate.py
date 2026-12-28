@@ -7,23 +7,51 @@ Ranking is by exposure, split by ``owner:subcommand`` so ``gh:issue`` and
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from enum import Enum
 
+from ._wire import JsonValue
 from .classify import coarse
-from .transcript import BYTES_PER_TOKEN, SessionReport, Usage
+from .transcript import BYTES_PER_TOKEN, SessionReport, from_dict, sum_usage
 
 
-def merge(rows: Iterable[SessionReport], field: str) -> Counter[str]:
+class ReportCounter(Enum):
+    """Per-session counter maps that :func:`merge` can sum."""
+
+    CALLS_BY_CAT = "calls_by_cat"
+    BYTES_BY_CAT = "bytes_by_cat"
+    EXPOSURE_BY_CAT = "exposure_by_cat"
+    CALLS_BY_TOOL = "calls_by_tool"
+    BYTES_BY_TOOL = "bytes_by_tool"
+    EXPOSURE_BY_TOOL = "exposure_by_tool"
+    NORM_REPEAT_BY_CAT = "norm_repeat_by_cat"
+    EMPTY_BY_CAT = "empty_by_cat"
+
+    def extract(self, row: SessionReport) -> Mapping[str, int]:
+        if self is ReportCounter.CALLS_BY_CAT:
+            return row.calls_by_cat
+        if self is ReportCounter.BYTES_BY_CAT:
+            return row.bytes_by_cat
+        if self is ReportCounter.EXPOSURE_BY_CAT:
+            return row.exposure_by_cat
+        if self is ReportCounter.CALLS_BY_TOOL:
+            return row.calls_by_tool
+        if self is ReportCounter.BYTES_BY_TOOL:
+            return row.bytes_by_tool
+        if self is ReportCounter.EXPOSURE_BY_TOOL:
+            return row.exposure_by_tool
+        if self is ReportCounter.NORM_REPEAT_BY_CAT:
+            return row.norm_repeat_by_cat
+        return row.empty_by_cat
+
+
+def merge(rows: Iterable[SessionReport], field: ReportCounter) -> Counter[str]:
     """Sum one ``*_by_cat`` / ``*_by_tool`` mapping across sessions."""
     out: Counter[str] = Counter()
     for row in rows:
-        values = getattr(row, field, None)
-        if isinstance(values, dict):
-            for key, value in values.items():
-                if isinstance(value, int):
-                    out[str(key)] += value
+        for key, value in field.extract(row).items():
+            out[key] += value
     return out
 
 
@@ -35,7 +63,7 @@ def rollup(counter: Counter[str]) -> Counter[str]:
     return out
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class Totals:
     sessions: int = 0
     requests: int = 0
@@ -100,10 +128,8 @@ def bar(percent: float, width: int = 28) -> str:
 def aggregate_signatures(rows: Iterable[SessionReport]) -> Counter[str]:
     out: Counter[str] = Counter()
     for row in rows:
-        for sig, data in row.signatures.items():
-            calls = data.get("calls") if isinstance(data, dict) else None
-            if isinstance(calls, int):
-                out[sig] += calls
+        for sig, stats in row.signatures.items():
+            out[sig] += stats.calls
     return out
 
 
@@ -131,21 +157,15 @@ def render_report(rows: list[SessionReport], top: int = 15, label: str = "") -> 
     """Render the full text report for a set of session rows."""
     if not rows:
         return "no rows"
-    calls = merge(rows, "calls_by_cat")
-    byte_counts = merge(rows, "bytes_by_cat")
-    exposure = merge(rows, "exposure_by_cat")
+    calls = merge(rows, ReportCounter.CALLS_BY_CAT)
+    byte_counts = merge(rows, ReportCounter.BYTES_BY_CAT)
+    exposure = merge(rows, ReportCounter.EXPOSURE_BY_CAT)
     calls_c = rollup(calls)
     bytes_c = rollup(byte_counts)
     exposure_c = rollup(exposure)
-    tool_calls = merge(rows, "calls_by_tool")
-    tool_exposure = merge(rows, "exposure_by_tool")
-
-    total_usage = Usage()
-    for row in rows:
-        total_usage.input += row.usage.input
-        total_usage.cache_read += row.usage.cache_read
-        total_usage.cache_write += row.usage.cache_write
-        total_usage.output += row.usage.output
+    tool_calls = merge(rows, ReportCounter.CALLS_BY_TOOL)
+    tool_exposure = merge(rows, ReportCounter.EXPOSURE_BY_TOOL)
+    total_usage = sum_usage(row.usage for row in rows)
 
     total = totals(rows)
     total_exposure = sum(exposure_c.values())
@@ -260,11 +280,9 @@ def top_sessions(rows: list[SessionReport], count: int = 10) -> list[SessionRepo
     return sorted(rows, key=lambda r: -r.exposure_bytes)[:count]
 
 
-def rank_dict(rows: list[SessionReport], field: str, top: int) -> list[tuple[str, int]]:
+def rank_dict(rows: list[SessionReport], field: ReportCounter, top: int) -> list[tuple[str, int]]:
     return merge(rows, field).most_common(top)
 
 
-def as_rows(payload: list[dict[str, Any]]) -> list[SessionReport]:
-    from .transcript import from_dict
-
+def as_rows(payload: Sequence[Mapping[str, JsonValue]]) -> list[SessionReport]:
     return [from_dict(item) for item in payload]

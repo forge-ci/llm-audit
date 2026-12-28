@@ -16,8 +16,9 @@ import argparse
 import sys
 from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
-from typing import Literal
+from typing import cast
 
 from .aggregate import render_report
 from .analysis import (
@@ -28,20 +29,115 @@ from .analysis import (
     render_rereads,
     render_when,
 )
-from .corpus import Job, dirs_for, dirs_for_cwd, discover, load_rows, write_rows
+from .corpus import (
+    Job,
+    KindFilter,
+    dirs_for,
+    dirs_for_cwd,
+    discover,
+    load_rows,
+    write_rows,
+)
 from .health import evaluate, exec_summary, load_state, render_verdict, save_state
 from .transcript import SessionReport
 from .window import describe, parse_since
 
 DEFAULT_STATE = "health-state.json"
 
-Kind = Literal["main", "subagent", "nested", "all"]
-KINDS: tuple[Kind, ...] = ("main", "subagent", "nested", "all")
+KINDS: tuple[KindFilter, ...] = (
+    KindFilter.MAIN,
+    KindFilter.SUBAGENT,
+    KindFilter.NESTED,
+    KindFilter.ALL,
+)
+KIND_CHOICES: tuple[str, ...] = tuple(k.value for k in KINDS)
 
 SINCE_HELP = (
     "only records from this window: 24h, 90m, 7d, 2w, a bare hour count, "
     "an ISO date (2026-10-26) or an ISO instant. Omit for all time."
 )
+
+
+class AnalysisCommand(Enum):
+    """Transcript-level analysis subcommands."""
+
+    REREADS = "rereads"
+    POLLS = "polls"
+    WHEN = "when"
+
+
+class Command(Enum):
+    """Top-level ``llm-audit`` subcommands."""
+
+    SCAN = "scan"
+    REPORT = "report"
+    REREADS = "rereads"
+    POLLS = "polls"
+    WHEN = "when"
+    HEALTH = "health"
+    SUMMARY = "summary"
+
+    @classmethod
+    def parse(cls, raw: str) -> Command:
+        for member in cls:
+            if member.value == raw:
+                return member
+        raise SystemExit(f"unknown command {raw!r}")
+
+    def as_analysis(self) -> AnalysisCommand | None:
+        if self is Command.REREADS:
+            return AnalysisCommand.REREADS
+        if self is Command.POLLS:
+            return AnalysisCommand.POLLS
+        if self is Command.WHEN:
+            return AnalysisCommand.WHEN
+        return None
+
+
+# ----------------------------------------------------------- namespace helpers
+
+
+def _ns_str(ns: argparse.Namespace, name: str) -> str:
+    value: object = getattr(ns, name)
+    return str(value)
+
+
+def _ns_opt_str(ns: argparse.Namespace, name: str) -> str | None:
+    value: object = getattr(ns, name)
+    return str(value) if value is not None else None
+
+
+def _ns_int(ns: argparse.Namespace, name: str) -> int:
+    value: object = getattr(ns, name)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise ValueError(f"expected int for {name}")
+
+
+def _ns_opt_int(ns: argparse.Namespace, name: str) -> int | None:
+    value: object = getattr(ns, name)
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise ValueError(f"expected int or None for {name}")
+
+
+def _ns_bool(ns: argparse.Namespace, name: str) -> bool:
+    return bool(getattr(ns, name))
+
+
+def _ns_paths(ns: argparse.Namespace, name: str) -> tuple[Path, ...]:
+    value: object = getattr(ns, name)
+    if not isinstance(value, list):
+        return ()
+    items = cast(list[object], value)
+    return tuple(Path(str(item)) for item in items)
+
+
+def _ns_opt_paths(ns: argparse.Namespace, name: str) -> tuple[Path, ...] | None:
+    paths = _ns_paths(ns, name)
+    return paths if paths else None
 
 
 # --------------------------------------------------------------------- options
@@ -57,23 +153,28 @@ class ScanOptions:
     @classmethod
     def from_namespace(cls, ns: argparse.Namespace) -> ScanOptions:
         return cls(
-            paths=tuple(Path(p) for p in ns.paths),
-            out=Path(ns.out),
-            workers=ns.workers,
-            since=parse_since(ns.since),
+            paths=_ns_paths(ns, "paths"),
+            out=Path(_ns_str(ns, "out")),
+            workers=_ns_opt_int(ns, "workers"),
+            since=parse_since(_ns_opt_str(ns, "since")),
         )
 
 
 @dataclass(frozen=True, slots=True)
 class ReportOptions:
     rows: Path
-    kind: Kind
+    kind: KindFilter
     corpus: str | None
     top: int
 
     @classmethod
     def from_namespace(cls, ns: argparse.Namespace) -> ReportOptions:
-        return cls(rows=Path(ns.rows), kind=ns.kind, corpus=ns.corpus, top=ns.top)
+        return cls(
+            rows=Path(_ns_str(ns, "rows")),
+            kind=KindFilter.parse(_ns_str(ns, "kind")),
+            corpus=_ns_opt_str(ns, "corpus"),
+            top=_ns_int(ns, "top"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,12 +189,13 @@ class ScopeOptions:
 
     @classmethod
     def from_namespace(cls, ns: argparse.Namespace) -> ScopeOptions:
+        cwd = _ns_opt_str(ns, "cwd")
         return cls(
-            dirs=tuple(Path(d) for d in ns.dirs) if ns.dirs else None,
-            corpus=str(ns.corpus),
-            cwd=Path(ns.cwd) if ns.cwd else None,
-            since=parse_since(ns.since),
-            top=ns.top,
+            dirs=_ns_opt_paths(ns, "dirs"),
+            corpus=_ns_str(ns, "corpus"),
+            cwd=Path(cwd) if cwd else None,
+            since=parse_since(_ns_opt_str(ns, "since")),
+            top=_ns_int(ns, "top"),
         )
 
     def jobs(self) -> list[Job]:
@@ -109,7 +211,7 @@ class ScopeOptions:
 @dataclass(frozen=True, slots=True)
 class HealthOptions:
     rows: Path
-    kind: Kind
+    kind: KindFilter
     state: Path
     summary: Path | None
     save: bool
@@ -119,14 +221,15 @@ class HealthOptions:
 
     @classmethod
     def from_namespace(cls, ns: argparse.Namespace) -> HealthOptions:
+        summary = _ns_opt_str(ns, "summary")
         return cls(
-            rows=Path(ns.rows),
-            kind=ns.kind,
-            state=Path(ns.state),
-            summary=Path(ns.summary) if ns.summary else None,
-            save=bool(ns.save),
-            rereads=bool(ns.rereads),
-            quiet=bool(ns.quiet),
+            rows=Path(_ns_str(ns, "rows")),
+            kind=KindFilter.parse(_ns_str(ns, "kind")),
+            state=Path(_ns_str(ns, "state")),
+            summary=Path(summary) if summary else None,
+            save=_ns_bool(ns, "save"),
+            rereads=_ns_bool(ns, "rereads"),
+            quiet=_ns_bool(ns, "quiet"),
             scope=ScopeOptions.from_namespace(ns),
         )
 
@@ -134,19 +237,20 @@ class HealthOptions:
 @dataclass(frozen=True, slots=True)
 class SummaryOptions:
     rows: Path
-    kind: Kind
+    kind: KindFilter
     corpus: str | None
     state: Path
     out: Path | None
 
     @classmethod
     def from_namespace(cls, ns: argparse.Namespace) -> SummaryOptions:
+        out = _ns_opt_str(ns, "out")
         return cls(
-            rows=Path(ns.rows),
-            kind=ns.kind,
-            corpus=ns.corpus,
-            state=Path(ns.state),
-            out=Path(ns.out) if ns.out else None,
+            rows=Path(_ns_str(ns, "rows")),
+            kind=KindFilter.parse(_ns_str(ns, "kind")),
+            corpus=_ns_opt_str(ns, "corpus"),
+            state=Path(_ns_str(ns, "state")),
+            out=Path(out) if out else None,
         )
 
 
@@ -154,9 +258,9 @@ class SummaryOptions:
 
 
 def _select(
-    rows: list[SessionReport], kind: Kind, corpus: str | None = None
+    rows: list[SessionReport], kind: KindFilter, corpus: str | None = None
 ) -> list[SessionReport]:
-    chosen = [r for r in rows if kind == "all" or r.kind == kind]
+    chosen = [r for r in rows if kind.matches(r.kind)]
     if corpus:
         chosen = [r for r in chosen if r.corpus == corpus]
     return chosen
@@ -181,16 +285,14 @@ def cmd_report(options: ReportOptions) -> int:
     return 0
 
 
-def cmd_analysis(command: str, options: ScopeOptions) -> int:
+def cmd_analysis(command: AnalysisCommand, options: ScopeOptions) -> int:
     jobs = options.jobs()
-    if command == "rereads":
+    if command is AnalysisCommand.REREADS:
         print(render_rereads(analyze_rereads(jobs), top=options.top))
-    elif command == "polls":
+    elif command is AnalysisCommand.POLLS:
         print(render_polls(analyze_polls(jobs), top=options.top))
-    elif command == "when":
+    else:
         print(render_when(analyze_when(jobs)))
-    else:  # pragma: no cover - argparse restricts the choices
-        raise SystemExit(f"unknown analysis {command}")
     return 0
 
 
@@ -244,33 +346,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    scan = sub.add_parser("scan", help="scan transcripts into JSON rows")
+    scan = sub.add_parser(Command.SCAN.value, help="scan transcripts into JSON rows")
     scan.add_argument("paths", nargs="+")
     scan.add_argument("--out", default="rows.jsonl")
     scan.add_argument("--workers", type=int, default=None)
     scan.add_argument("--since", help=SINCE_HELP)
 
-    report = sub.add_parser("report", help="ranked report from scanned rows")
+    report = sub.add_parser(Command.REPORT.value, help="ranked report from scanned rows")
     report.add_argument("rows")
-    report.add_argument("--kind", default="main", choices=list(KINDS))
+    report.add_argument("--kind", default=KindFilter.MAIN.value, choices=list(KIND_CHOICES))
     report.add_argument("--corpus")
     report.add_argument("--top", type=int, default=15)
 
-    for name, helptext in (
-        ("rereads", "was the second read of a file justified?"),
-        ("polls", "how much gh polling learned nothing"),
-        ("when", "where in a session exposure accumulates"),
+    for cmd, helptext in (
+        (AnalysisCommand.REREADS, "was the second read of a file justified?"),
+        (AnalysisCommand.POLLS, "how much gh polling learned nothing"),
+        (AnalysisCommand.WHEN, "where in a session exposure accumulates"),
     ):
-        node = sub.add_parser(name, help=helptext)
+        node = sub.add_parser(cmd.value, help=helptext)
         node.add_argument("--dirs", nargs="*")
         node.add_argument("--corpus", default="tools")
         node.add_argument("--cwd")
         node.add_argument("--since", help=SINCE_HELP)
         node.add_argument("--top", type=int, default=15)
 
-    health = sub.add_parser("health", help="threshold gate and executive summary")
+    health = sub.add_parser(Command.HEALTH.value, help="threshold gate and executive summary")
     health.add_argument("rows")
-    health.add_argument("--kind", default="main", choices=list(KINDS))
+    health.add_argument("--kind", default=KindFilter.MAIN.value, choices=list(KIND_CHOICES))
     health.add_argument("--state", default=DEFAULT_STATE)
     health.add_argument("--summary")
     health.add_argument("--save", action="store_true")
@@ -282,9 +384,9 @@ def build_parser() -> argparse.ArgumentParser:
     health.add_argument("--top", type=int, default=15)
     health.add_argument("--quiet", action="store_true")
 
-    summary = sub.add_parser("summary", help="executive summary from scanned rows")
+    summary = sub.add_parser(Command.SUMMARY.value, help="executive summary from scanned rows")
     summary.add_argument("rows")
-    summary.add_argument("--kind", default="all", choices=list(KINDS))
+    summary.add_argument("--kind", default=KindFilter.ALL.value, choices=list(KIND_CHOICES))
     summary.add_argument("--corpus")
     summary.add_argument("--state", default=DEFAULT_STATE)
     summary.add_argument("--out")
@@ -295,18 +397,17 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Parse once, convert to a typed options object, dispatch."""
     parsed = build_parser().parse_args(argv)
-    command = str(parsed.command)
-    if command == "scan":
+    command = Command.parse(_ns_str(parsed, "command"))
+    if command is Command.SCAN:
         return cmd_scan(ScanOptions.from_namespace(parsed))
-    if command == "report":
+    if command is Command.REPORT:
         return cmd_report(ReportOptions.from_namespace(parsed))
-    if command in ("rereads", "polls", "when"):
-        return cmd_analysis(command, ScopeOptions.from_namespace(parsed))
-    if command == "health":
+    analysis = command.as_analysis()
+    if analysis is not None:
+        return cmd_analysis(analysis, ScopeOptions.from_namespace(parsed))
+    if command is Command.HEALTH:
         return cmd_health(HealthOptions.from_namespace(parsed))
-    if command == "summary":
-        return cmd_summary(SummaryOptions.from_namespace(parsed))
-    raise SystemExit(f"unknown command {command!r}")
+    return cmd_summary(SummaryOptions.from_namespace(parsed))
 
 
 if __name__ == "__main__":  # pragma: no cover

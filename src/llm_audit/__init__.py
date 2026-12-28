@@ -10,8 +10,10 @@ later request re-sends it as cached input. Rank by that, not by raw bytes.
 
 from __future__ import annotations
 
-from .aggregate import human_bytes, human_tokens, pct, render_report, totals
+from .aggregate import ReportCounter, human_bytes, human_tokens, pct, render_report, totals
 from .analysis import (
+    FileEvent,
+    FileEventKind,
     analyze_polls,
     analyze_rereads,
     analyze_when,
@@ -20,12 +22,37 @@ from .analysis import (
     render_when,
 )
 from .classify import classify_command, coarse, filekey, normalize_output
-from .corpus import Job, dirs_for, discover, load_rows, write_rows
-from .health import evaluate, exec_summary, installed_versions, render_verdict
+from .corpus import (
+    CorpusAlias,
+    Job,
+    KindFilter,
+    dirs_for,
+    discover,
+    load_rows,
+    write_rows,
+)
+from .health import (
+    Finding,
+    Gate,
+    HealthRules,
+    HealthState,
+    RuleId,
+    ToolVersion,
+    evaluate,
+    exec_summary,
+    installed_versions,
+    render_verdict,
+)
 from .transcript import (
+    BlockType,
     Call,
+    ImageSource,
+    RecordType,
     Result,
+    SessionKind,
     SessionReport,
+    SignatureStats,
+    ToolInput,
     Usage,
     analyze_session,
     read_session,
@@ -34,10 +61,27 @@ from .transcript import (
 __version__ = "0.1.0"
 
 __all__ = [
+    "BlockType",
     "Call",
+    "CorpusAlias",
+    "FileEvent",
+    "FileEventKind",
+    "Finding",
+    "Gate",
+    "HealthRules",
+    "HealthState",
+    "ImageSource",
     "Job",
+    "KindFilter",
+    "RecordType",
+    "ReportCounter",
     "Result",
+    "RuleId",
+    "SessionKind",
     "SessionReport",
+    "SignatureStats",
+    "ToolInput",
+    "ToolVersion",
     "Usage",
     "__version__",
     "analyze_polls",

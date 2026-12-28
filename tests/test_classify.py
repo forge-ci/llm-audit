@@ -58,14 +58,14 @@ def test_coarse_rolls_up_owner() -> None:
 
 
 def test_signature_normalisation_is_stable() -> None:
-    from llm_audit.transcript import normalize_signature
+    from llm_audit.transcript import ToolInput, normalize_signature
 
-    spaced = normalize_signature("Bash", {"command": "gh api repos/x/1   -q  .status"})
-    tight = normalize_signature("Bash", {"command": "gh api repos/x/1 -q .status"})
+    spaced = normalize_signature("Bash", ToolInput(command="gh api repos/x/1   -q  .status"))
+    tight = normalize_signature("Bash", ToolInput(command="gh api repos/x/1 -q .status"))
     assert spaced == tight
 
-    one = normalize_signature("Bash", {"command": "wc -l aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"})
-    two = normalize_signature("Bash", {"command": "wc -l bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"})
+    one = normalize_signature("Bash", ToolInput(command="wc -l aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"))
+    two = normalize_signature("Bash", ToolInput(command="wc -l bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"))
     assert one == two  # long hex-ish ids fold to <sha>
 
 

@@ -361,13 +361,16 @@ def _owner_of(raw_head: str, words: list[str]) -> str:
     return "bash:" + head[:24]
 
 
+EMPTY_CATEGORY = "bash:empty"
+
+
 def _inner_from_substitution(seg: str, depth: int) -> str:
     """Classify what runs inside ``$(...)`` in a segment, if anything."""
     if depth >= 3:
         return ""
     for body in _cmdsubst_bodies(seg):
         inner = classify_command(body, depth + 1)
-        if inner != "bash:empty":
+        if inner != EMPTY_CATEGORY:
             return inner
     return ""
 
@@ -381,7 +384,7 @@ def classify_command(cmd: str, _depth: int = 0) -> str:
     that substitution's output is what lands in the context.
     """
     if not cmd:
-        return "bash:empty"
+        return EMPTY_CATEGORY
     for raw_head, words, seg in _split_segments(cmd):
         if not raw_head or raw_head in IGNORED_LEADERS or _ASSIGN.match(raw_head):
             inner = _inner_from_substitution(seg, _depth)
@@ -391,7 +394,7 @@ def classify_command(cmd: str, _depth: int = 0) -> str:
         owner = _owner_of(raw_head, words)
         if owner:
             return owner
-    return "bash:empty"
+    return EMPTY_CATEGORY
 
 
 def coarse(category: str) -> str:

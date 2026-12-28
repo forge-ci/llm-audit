@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 
 _RELATIVE = re.compile(r"^(\d+(?:\.\d+)?)\s*([smhdw])$")
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+_UNBOUNDED_SPECS: frozenset[str] = frozenset({"all", "none", "0"})
 
 
 def now() -> datetime:
@@ -52,7 +53,7 @@ def parse_since(spec: str | None, reference: datetime | None = None) -> datetime
     if spec is None:
         return None
     text = spec.strip().lower()
-    if not text or text in ("all", "none", "0"):
+    if not text or text in _UNBOUNDED_SPECS:
         return None
 
     relative = _RELATIVE.match(text)

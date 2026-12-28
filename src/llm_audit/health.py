@@ -13,39 +13,81 @@ import json
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
+from ._wire import parse_json_object
 from .aggregate import human_bytes, human_tokens, pct, totals
 from .classify import coarse
 from .corpus import TOOLS, pretty_corpus
-from .transcript import SessionReport
-
-RULES: dict[str, float] = {
-    "avoidable_pct_delta": 1.0,  # points worse than the last run
-    "avoidable_pct_abs": 12.0,  # or this bad outright
-    "reread_pct": 60.0,  # share of read calls that are re-reads
-    "top_category_pct": 30.0,  # one subsystem owning this much exposure
-    "new_signature_calls": 20,  # a new repeated invocation this hot
-}
+from .transcript import SessionKind, SessionReport
 
 
-@dataclass(slots=True)
+class RuleId(Enum):
+    """Identifiers for every health gate threshold rule."""
+
+    AVOIDABLE_PCT_DELTA = "avoidable_pct_delta"
+    AVOIDABLE_PCT_ABS = "avoidable_pct_abs"
+    REREAD_PCT = "reread_pct"
+    TOP_CATEGORY_PCT = "top_category_pct"
+    NEW_SIGNATURE_CALLS = "new_signature_calls"
+    VERSION_DRIFT = "version_drift"
+
+
+@dataclass(frozen=True, slots=True)
+class HealthRules:
+    avoidable_pct_delta: float = 1.0  # points worse than the last run
+    avoidable_pct_abs: float = 12.0  # or this bad outright
+    reread_pct: float = 60.0  # share of read calls that are re-reads
+    top_category_pct: float = 30.0  # one subsystem owning this much exposure
+    new_signature_calls: int = 20  # a new repeated invocation this hot
+
+
+RULES = HealthRules()
+
+
+@dataclass(frozen=True, slots=True)
+class ToolVersion:
+    installed: str | None
+    repo: str | None
+
+    @property
+    def is_stale(self) -> bool:
+        return bool(self.installed) and self.installed != self.repo
+
+
+class HealthStateWire(TypedDict):
+    avoidable_pct: float
+    top_category: str
+    known_signatures: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class HealthState:
+    """Persisted baseline from the previous health run."""
+
+    avoidable_pct: float | None = None
+    top_category: str = "-"
+    known_signatures: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Finding:
-    rule: str
+    rule: RuleId
     detail: str
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class Gate:
-    findings: list[Finding] = field(default_factory=list)
+    findings: tuple[Finding, ...] = ()
     avoidable_pct: float = 0.0
     top_category: str = "-"
     top_category_pct: float = 0.0
     reread_pct: float | None = None
-    stale_installs: list[str] = field(default_factory=list)
-    known_signatures: list[str] = field(default_factory=list)
+    stale_installs: tuple[str, ...] = ()
+    known_signatures: tuple[str, ...] = ()
 
     @property
     def is_alert(self) -> bool:
@@ -63,21 +105,19 @@ def exposure_by_owner(rows: list[SessionReport]) -> collections.Counter[str]:
 def signatures(rows: list[SessionReport]) -> collections.Counter[str]:
     out: collections.Counter[str] = collections.Counter()
     for row in rows:
-        for sig, data in row.signatures.items():
-            calls = data.get("calls") if isinstance(data, dict) else None
-            if isinstance(calls, int):
-                out[sig] += calls
+        for sig, stats in row.signatures.items():
+            out[sig] += stats.calls
     return out
 
 
-def installed_versions() -> dict[str, dict[str, str | None]]:
+def installed_versions() -> dict[str, ToolVersion]:
     """Effective installed version vs in-repo version for each tool.
 
     "Installed" means the binary first on PATH, not a version found in some
     site-packages directory. Two install roots can disagree, and asking the
     binary is the only answer that matches what a session will run.
     """
-    out: dict[str, dict[str, str | None]] = {}
+    out: dict[str, ToolVersion] = {}
     for name, repo in TOOLS:
         executable = shutil.which(name)
         installed: str | None = None
@@ -98,104 +138,118 @@ def installed_versions() -> dict[str, dict[str, str | None]]:
                 if match:
                     repo_version = match.group(1)
                     break
-        out[name] = {"installed": installed, "repo": repo_version}
+        out[name] = ToolVersion(installed=installed, repo=repo_version)
     return out
+
+
+def _threshold_findings(
+    avoidable_pct: float,
+    top_category: str,
+    top_category_pct: float,
+    reread_pct: float | None,
+    previous: HealthState,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    # a rise can only be judged against a baseline; on the first run there is
+    # nothing to rise from, and treating that as +7.6 points would alert on
+    # every fresh state file
+    if previous.avoidable_pct is not None:
+        rose = avoidable_pct - previous.avoidable_pct
+        if rose > RULES.avoidable_pct_delta:
+            findings.append(
+                Finding(
+                    RuleId.AVOIDABLE_PCT_DELTA,
+                    f"uninformative requests rose {previous.avoidable_pct:.1f}% -> "
+                    f"{avoidable_pct:.1f}% (limit +{RULES.avoidable_pct_delta})",
+                )
+            )
+    if avoidable_pct > RULES.avoidable_pct_abs:
+        findings.append(
+            Finding(
+                RuleId.AVOIDABLE_PCT_ABS,
+                f"{avoidable_pct:.1f}% of requests are uninformative "
+                f"(threshold {RULES.avoidable_pct_abs}%)",
+            )
+        )
+    if top_category_pct > RULES.top_category_pct:
+        findings.append(
+            Finding(
+                RuleId.TOP_CATEGORY_PCT,
+                f"{top_category} owns {top_category_pct:.1f}% of all exposure",
+            )
+        )
+    if reread_pct is not None and reread_pct > RULES.reread_pct:
+        findings.append(
+            Finding(
+                RuleId.REREAD_PCT,
+                f"{reread_pct:.1f}% of read calls re-read a file (threshold {RULES.reread_pct}%)",
+            )
+        )
+    return findings
 
 
 def evaluate(
     rows: list[SessionReport],
     all_rows: list[SessionReport],
-    previous: dict[str, Any] | None = None,
+    previous: HealthState | None = None,
     reread_pct: float | None = None,
     check_versions: bool = True,
 ) -> Gate:
     """Apply every threshold. ``rows`` is the scope being judged."""
-    previous = previous or {}
-    gate = Gate(reread_pct=reread_pct)
+    baseline = previous if previous is not None else HealthState()
     total = totals(rows)
-    gate.avoidable_pct = pct(total.avoidable_requests, total.requests)
+    avoidable_pct = pct(total.avoidable_requests, total.requests)
 
     owners = exposure_by_owner(rows)
+    top_category = "-"
+    top_category_pct = 0.0
     if owners:
-        gate.top_category, top_value = owners.most_common(1)[0]
-        gate.top_category_pct = pct(top_value, sum(owners.values()))
+        top_category, top_value = owners.most_common(1)[0]
+        top_category_pct = pct(top_value, sum(owners.values()))
 
-    # typed as `object` so the isinstance check narrows it to a number; a plain
-    # `Any` from dict.get() keeps `None` in the union and defeats the narrowing
-    delta: object = previous.get("avoidable_pct")
-    previous_pct = 0.0
-    if isinstance(delta, int | float):
-        previous_pct = float(delta)
-    rose = gate.avoidable_pct - previous_pct
-    # a rise can only be judged against a baseline; on the first run there is
-    # nothing to rise from, and treating that as +7.6 points would alert on
-    # every fresh state file
-    if "avoidable_pct" in previous and rose > RULES["avoidable_pct_delta"]:
-        gate.findings.append(
-            Finding(
-                "avoidable_pct_delta",
-                f"uninformative requests rose {previous_pct:.1f}% -> "
-                f"{gate.avoidable_pct:.1f}% (limit +{RULES['avoidable_pct_delta']})",
-            )
-        )
-    if gate.avoidable_pct > RULES["avoidable_pct_abs"]:
-        gate.findings.append(
-            Finding(
-                "avoidable_pct_abs",
-                f"{gate.avoidable_pct:.1f}% of requests are uninformative "
-                f"(threshold {RULES['avoidable_pct_abs']}%)",
-            )
-        )
-    if gate.top_category_pct > RULES["top_category_pct"]:
-        gate.findings.append(
-            Finding(
-                "top_category_pct",
-                f"{gate.top_category} owns {gate.top_category_pct:.1f}% of all exposure",
-            )
-        )
-    if reread_pct is not None and reread_pct > RULES["reread_pct"]:
-        gate.findings.append(
-            Finding(
-                "reread_pct",
-                f"{reread_pct:.1f}% of read calls re-read a file "
-                f"(threshold {RULES['reread_pct']}%)",
-            )
-        )
+    findings = _threshold_findings(
+        avoidable_pct, top_category, top_category_pct, reread_pct, baseline
+    )
 
-    sig = signatures([r for r in all_rows if r.kind == "main"])
+    sig = signatures([r for r in all_rows if r.kind is SessionKind.MAIN])
     # The first run has no baseline at all. A baseline that happens to be empty
-    # still counts as a baseline, so test for the key, not for emptiness.
-    has_baseline = "known_signatures" in previous
-    known = set(previous.get("known_signatures") or [])
-    hot_new = [
-        (s, c)
-        for s, c in sig.most_common(300)
-        if s not in known and c >= RULES["new_signature_calls"]
-    ]
-    if hot_new and has_baseline:  # skip the first run, which has no baseline
-        sig_text, count = hot_new[0]
-        gate.findings.append(
-            Finding(
-                "new_signature_calls",
-                f"{count} calls of a new invocation: {' '.join(sig_text.split())[:120]}",
+    # still counts as a baseline, so check for None rather than emptiness.
+    if baseline.known_signatures is not None:
+        known = set(baseline.known_signatures)
+        hot_new = [
+            (s, c)
+            for s, c in sig.most_common(300)
+            if s not in known and c >= RULES.new_signature_calls
+        ]
+        if hot_new:
+            sig_text, count = hot_new[0]
+            findings.append(
+                Finding(
+                    RuleId.NEW_SIGNATURE_CALLS,
+                    f"{count} calls of a new invocation: {' '.join(sig_text.split())[:120]}",
+                )
             )
-        )
-    gate.known_signatures = [s for s, _ in sig.most_common(3000)]
+    known_signatures = tuple(s for s, _ in sig.most_common(3000))
 
+    stale_installs: list[str] = []
     if check_versions:
         drift = installed_versions()
-        gate.stale_installs = [
-            name
-            for name, data in drift.items()
-            if data["installed"] and data["installed"] != data["repo"]
-        ]
-        if gate.stale_installs:
+        stale_installs = [name for name, version in drift.items() if version.is_stale]
+        if stale_installs:
             detail = ", ".join(
-                f"{name} {drift[name]['installed']} -> {drift[name]['repo']}"
-                for name in gate.stale_installs
+                f"{name} {drift[name].installed} -> {drift[name].repo}" for name in stale_installs
             )
-            gate.findings.append(Finding("version_drift", "stale installs: " + detail))
-    return gate
+            findings.append(Finding(RuleId.VERSION_DRIFT, "stale installs: " + detail))
+
+    return Gate(
+        findings=tuple(findings),
+        avoidable_pct=avoidable_pct,
+        top_category=top_category,
+        top_category_pct=top_category_pct,
+        reread_pct=reread_pct,
+        stale_installs=tuple(stale_installs),
+        known_signatures=known_signatures,
+    )
 
 
 def render_verdict(gate: Gate) -> str:
@@ -208,40 +262,46 @@ def render_verdict(gate: Gate) -> str:
         "stale_installs: "
         + (",".join(sorted(gate.stale_installs)) if gate.stale_installs else "none"),
     ]
-    lines += [f"rule: {f.rule} | {f.detail}" for f in gate.findings]
+    lines += [f"rule: {f.rule.value} | {f.detail}" for f in gate.findings]
     return "\n".join(lines)
 
 
-def load_state(path: Path) -> dict[str, Any]:
+def load_state(path: Path) -> HealthState:
     try:
-        with path.open() as handle:
-            loaded: Any = json.load(handle)
-    except (OSError, ValueError):
-        return {}
-    return loaded if isinstance(loaded, dict) else {}
+        raw_text = path.read_text()
+    except OSError:
+        return HealthState()
+    wire = parse_json_object(raw_text)
+    if wire is None:
+        return HealthState()
+    avoidable_pct = wire.number("avoidable_pct") if wire.has("avoidable_pct") else None
+    top_category = wire.text("top_category", "-")
+    known_signatures = wire.str_list("known_signatures") if wire.has("known_signatures") else None
+    return HealthState(
+        avoidable_pct=avoidable_pct,
+        top_category=top_category,
+        known_signatures=known_signatures,
+    )
 
 
 def save_state(path: Path, gate: Gate) -> None:
     path.resolve().parent.mkdir(parents=True, exist_ok=True)
+    payload: HealthStateWire = {
+        "avoidable_pct": gate.avoidable_pct,
+        "top_category": gate.top_category,
+        "known_signatures": list(gate.known_signatures),
+    }
     with path.open("w") as handle:
-        json.dump(
-            {
-                "avoidable_pct": gate.avoidable_pct,
-                "top_category": gate.top_category,
-                "known_signatures": gate.known_signatures,
-            },
-            handle,
-        )
+        json.dump(payload, handle)
 
 
 def _largest_result(all_rows: list[SessionReport]) -> tuple[int, str, str] | None:
     """The single biggest tool result on the machine, if any."""
-    biggest: list[tuple[int, str, str]] = []
-    for row in all_rows:
-        for entry in row.top_biggest:
-            value = entry.get("bytes")
-            if isinstance(value, int):
-                biggest.append((value, str(entry.get("cat", "?")), pretty_corpus(row.corpus)))
+    biggest: list[tuple[int, str, str]] = [
+        (entry.bytes, entry.cat, pretty_corpus(row.corpus))
+        for row in all_rows
+        for entry in row.top_biggest
+    ]
     return max(biggest) if biggest else None
 
 
@@ -293,7 +353,7 @@ def exec_summary(
         "## Action needed",
     ]
     if gate.findings:
-        lines += [f"- **{f.rule}** - {f.detail}" for f in gate.findings]
+        lines += [f"- **{f.rule.value}** - {f.detail}" for f in gate.findings]
     else:
         lines.append("- Nothing tripped a threshold this run.")
 
@@ -355,9 +415,9 @@ def exec_summary(
         "|---|---|---|---|",
     ]
     for name in sorted(drift):
-        data = drift[name]
-        state = "**stale**" if data["installed"] != data["repo"] else "current"
-        lines.append(f"| {name} | {data['installed']} | {data['repo']} | {state} |")
+        version = drift[name]
+        state = "**stale**" if version.installed != version.repo else "current"
+        lines.append(f"| {name} | {version.installed} | {version.repo} | {state} |")
 
     lines += [
         "",
@@ -379,7 +439,12 @@ def exec_summary(
 __all__ = [
     "Finding",
     "Gate",
+    "HealthRules",
+    "HealthState",
+    "HealthStateWire",
     "RULES",
+    "RuleId",
+    "ToolVersion",
     "evaluate",
     "exec_summary",
     "exposure_by_owner",

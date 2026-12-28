@@ -17,9 +17,10 @@ from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 
-from .transcript import SessionReport, analyze_session, read_session
+from .transcript import SessionKind, SessionReport, analyze_session, read_session
 
 CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 
@@ -35,6 +36,43 @@ TOOLS: tuple[tuple[str, str], ...] = (
     ("soldr", "~/dev/soldr"),
     ("bosn", "~/dev/bosn"),
 )
+_CORPUS_PREFIXES: tuple[str, ...] = ("home-niteris-dev-", "home-niteris-")
+
+
+class KindFilter(Enum):
+    """CLI / query filter over :class:`SessionKind`."""
+
+    MAIN = "main"
+    SUBAGENT = "subagent"
+    NESTED = "nested"
+    ALL = "all"
+
+    @classmethod
+    def parse(cls, raw: str) -> KindFilter:
+        for member in cls:
+            if member.value == raw:
+                return member
+        raise ValueError(f"unknown kind filter: {raw!r}")
+
+    def matches(self, kind: SessionKind) -> bool:
+        if self is KindFilter.ALL:
+            return True
+        return self.value == kind.value
+
+
+class CorpusAlias(Enum):
+    """Named multi-project corpus groups recognized by :func:`dirs_for`."""
+
+    FLEET = "fleet"
+    ALL = "all"
+    TOOLS = "tools"
+
+    @classmethod
+    def try_parse(cls, raw: str) -> CorpusAlias | None:
+        for member in cls:
+            if member.value == raw:
+                return member
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +81,7 @@ class Job:
 
     path: Path
     corpus: str
-    kind: str
+    kind: SessionKind
     since: datetime | None = None
 
 
@@ -56,9 +94,10 @@ def all_project_dirs() -> list[Path]:
 
 def dirs_for(name: str) -> list[Path]:
     """Transcript directories for a named corpus."""
-    if name in ("fleet", "all"):
+    alias = CorpusAlias.try_parse(name)
+    if alias in (CorpusAlias.FLEET, CorpusAlias.ALL):
         return all_project_dirs()
-    if name == "tools":
+    if alias is CorpusAlias.TOOLS:
         names = [slug for slugs in TOOL_CORPORA.values() for slug in slugs]
     else:
         names = list(TOOL_CORPORA.get(name, (name,)))
@@ -92,7 +131,7 @@ def _recent_enough(path: Path, since: datetime | None) -> bool:
         return True
 
 
-def job_kind(path: Path) -> str:
+def job_kind(path: Path) -> SessionKind:
     """Classify a transcript by its position in the state directory.
 
     Derived from the absolute path rather than from what the caller passed in,
@@ -101,12 +140,12 @@ def job_kind(path: Path) -> str:
     anything under a ``subagents`` directory belongs to an agent.
     """
     if "subagents" in path.parts:
-        return "subagent"
+        return SessionKind.SUBAGENT
     try:
         relative = path.relative_to(CLAUDE_PROJECTS)
     except ValueError:
-        return "nested"
-    return "main" if len(relative.parts) == 2 else "nested"
+        return SessionKind.NESTED
+    return SessionKind.MAIN if len(relative.parts) == 2 else SessionKind.NESTED
 
 
 def corpus_for(path: Path, fallback: str) -> str:
@@ -197,16 +236,14 @@ def load_rows(path: Path) -> list[SessionReport]:
     return rows
 
 
-def by_kind(rows: list[SessionReport], kind: str) -> list[SessionReport]:
-    if kind == "all":
-        return rows
-    return [r for r in rows if r.kind == kind]
+def by_kind(rows: list[SessionReport], kind: KindFilter) -> list[SessionReport]:
+    return [r for r in rows if kind.matches(r.kind)]
 
 
 def pretty_corpus(corpus: str) -> str:
     """``-home-niteris-dev-obs-rust`` -> ``obs-rust``."""
     text = corpus.lstrip("-")
-    for prefix in ("home-niteris-dev-", "home-niteris-"):
+    for prefix in _CORPUS_PREFIXES:
         if text.startswith(prefix):
             return text[len(prefix) :]
     return text
@@ -214,7 +251,10 @@ def pretty_corpus(corpus: str) -> str:
 
 __all__ = [
     "CLAUDE_PROJECTS",
+    "CorpusAlias",
     "Job",
+    "KindFilter",
+    "SessionKind",
     "TOOLS",
     "TOOL_CORPORA",
     "all_project_dirs",
@@ -222,6 +262,7 @@ __all__ = [
     "dirs_for",
     "dirs_for_cwd",
     "discover",
+    "job_kind",
     "load_rows",
     "pretty_corpus",
     "scan",
