@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Client-side zccache fp cached Python lint via `soldr lint python` (forge-ci/ci.yml#775).
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CACHE_FILE="${REPO_ROOT}/.cache/soldr-lint-python.fp.json"
+
+NO_CACHE="${LINT_NO_CACHE:-0}"
+FIX_MODE=0
+SOLDR_ARGS=()
+
+for arg in "$@"; do
+    case "$arg" in
+        --no-cache)
+            NO_CACHE=1
+            ;;
+        --fix)
+            FIX_MODE=1
+            SOLDR_ARGS+=("$arg")
+            ;;
+        *)
+            SOLDR_ARGS+=("$arg")
+            ;;
+    esac
+done
+
+if (( FIX_MODE == 0 )) && [[ " ${SOLDR_ARGS[*]} " != *" --check "* ]]; then
+    SOLDR_ARGS+=(--check)
+fi
+
+cd "${REPO_ROOT}"
+
+USE_FP=0
+if (( NO_CACHE == 0 && FIX_MODE == 0 )) && command -v zccache >/dev/null 2>&1; then
+    USE_FP=1
+    mkdir -p "$(dirname "${CACHE_FILE}")"
+    fp_rc=0
+    zccache fp --cache-file "${CACHE_FILE}" --cache-type two-layer check \
+        --root "${REPO_ROOT}" \
+        --ext py \
+        --ext toml \
+        --exclude .git \
+        --exclude .venv \
+        --exclude .cache \
+        --exclude .pytest_cache \
+        --exclude .ruff_cache \
+        --exclude __pycache__ \
+        --exclude dist \
+        --exclude build || fp_rc=$?
+    if (( fp_rc == 1 )); then
+        echo "lint: up to date (zccache fp cache hit)"
+        exit 0
+    fi
+fi
+
+lint_rc=0
+soldr lint python "${SOLDR_ARGS[@]}" || lint_rc=$?
+
+if (( USE_FP == 1 )); then
+    if (( lint_rc == 0 )); then
+        zccache fp --cache-file "${CACHE_FILE}" --cache-type two-layer mark-success
+    else
+        zccache fp --cache-file "${CACHE_FILE}" --cache-type two-layer mark-failure || true
+    fi
+fi
+
+exit "${lint_rc}"

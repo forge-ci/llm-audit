@@ -29,14 +29,14 @@ jobs:
       - name: Sync dependencies
         run: uv sync --frozen
 
-      - name: Ruff check
-        run: uv run ruff check
+      - name: Set up soldr
+        uses: forge-ci/setup-soldr@v0
+        with:
+          cache: false
+          verify-compile-cache: "off"
 
-      - name: Ruff format check
-        run: uv run ruff format --check
-
-      - name: Basedpyright
-        run: uv run basedpyright --threads
+      - name: Lint Python via soldr
+        run: soldr lint python --check
 
       - name: Pytest
         run: uv run pytest -q
