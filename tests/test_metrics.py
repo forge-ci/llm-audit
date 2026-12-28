@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from llm_audit.transcript import SessionReport, analyze_session, read_session
+from llm_audit.transcript import SessionKind, SessionReport, analyze_session, read_session
 
 
 def write_transcript(
@@ -63,7 +63,7 @@ def write_transcript(
     path.write_text("\n".join(lines) + "\n")
 
 
-def analyze(path: Path, kind: str = "main") -> SessionReport:
+def analyze(path: Path, kind: SessionKind = SessionKind.MAIN) -> SessionReport:
     return analyze_session(read_session(path, kind), path, "test", kind)
 
 
@@ -83,7 +83,7 @@ def test_duplicate_calls_are_counted(tmp_path: Path) -> None:
     write_transcript(target, [{"input_tokens": 1}] * 4, [50, 50, 50, 50])
     row = analyze(target)
     counts = row.signatures["Bash::gh pr view 1"]
-    assert counts["calls"] == 4
+    assert counts.calls == 4
     assert row.dup_waste_exposure > 0
 
 
@@ -96,8 +96,8 @@ def test_subagent_transcript_is_counted(tmp_path: Path) -> None:
         [80, 80],
         sidechain=True,
     )
-    assert analyze(target, "main").result_bytes == 0
-    subagent = analyze(target, "subagent")
+    assert analyze(target, SessionKind.MAIN).result_bytes == 0
+    subagent = analyze(target, SessionKind.SUBAGENT)
     assert subagent.result_bytes == 160
     assert subagent.calls_by_cat == {"gh:pr": 2}
 
@@ -122,7 +122,10 @@ def test_round_trip_through_json(tmp_path: Path) -> None:
     target = tmp_path / "s.jsonl"
     write_transcript(target, [{"input_tokens": 5}] * 2, [10, 20])
     row = analyze(target)
+    wire = json.loads(row.to_json())
+    assert wire["kind"] == "main"
     restored = SessionReport.from_json(row.to_json())
+    assert restored == row
     assert restored.exposure_bytes == row.exposure_bytes
     assert restored.avoidable_tokens == row.avoidable_tokens
     assert restored.signatures.keys() == row.signatures.keys()

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from llm_audit.corpus import discover
-from llm_audit.transcript import analyze_session, read_session
+from llm_audit.transcript import SessionKind, analyze_session, read_session
 from llm_audit.window import describe, in_window, parse_since, parse_timestamp
 
 NOW = datetime(2026, 10, 27, 12, 0, 0, tzinfo=UTC)
@@ -131,14 +131,14 @@ def test_window_counts_only_records_inside_it(tmp_path: Path) -> None:
     )
     cutoff = datetime(2026, 10, 26, 12, 0, 0, tzinfo=UTC)
 
-    full = read_session(target, "main")
-    windowed = read_session(target, "main", cutoff)
+    full = read_session(target, SessionKind.MAIN)
+    windowed = read_session(target, SessionKind.MAIN, cutoff)
 
     assert full.responses == 4
     assert windowed.responses == 2
 
-    full_report = analyze_session(full, target, "t", "main")
-    report = analyze_session(windowed, target, "t", "main")
+    full_report = analyze_session(full, target, "t", SessionKind.MAIN)
+    report = analyze_session(windowed, target, "t", SessionKind.MAIN)
     assert full_report.result_bytes == 3000
     assert report.result_bytes == 1000
     assert set(report.calls_by_cat) == {"gh:run"}

@@ -19,7 +19,13 @@ from llm_audit.aggregate import render_report
 from llm_audit.transcript import (
     BYTES_PER_TOKEN,
     DEFAULT_IMAGE_TOKENS,
+    ImagePart,
+    ImageSource,
+    SessionKind,
     SessionReport,
+    TextPart,
+    ToolResultBlock,
+    Usage,
     analyze_session,
     image_tokens,
     read_session,
@@ -55,21 +61,25 @@ def image_result(data: str, media: str = "image/png") -> dict[str, Any]:
 def test_png_tokens_come_from_pixels() -> None:
     # 390x1600 phone screenshot: 832 tokens -- the real screenshots in the
     # 2026-11-01 window were exactly this shape.
-    assert image_tokens({"data": png(390, 1600)}) == 832
+    assert image_tokens(ImageSource(data=png(390, 1600))) == 832
 
 
 def test_jpeg_tokens_skip_the_app_segment() -> None:
-    assert image_tokens({"data": jpeg(1440, 1000)}) == 1920
+    assert image_tokens(ImageSource(data=jpeg(1440, 1000))) == 1920
 
 
 def test_unparseable_image_falls_back_to_a_screenshot() -> None:
-    assert image_tokens({"data": "not-base64!!"}) == DEFAULT_IMAGE_TOKENS
-    assert image_tokens({}) == DEFAULT_IMAGE_TOKENS
+    assert image_tokens(ImageSource(data="not-base64!!")) == DEFAULT_IMAGE_TOKENS
+    assert image_tokens(ImageSource()) == DEFAULT_IMAGE_TOKENS
 
 
 def test_image_payload_is_not_text_bytes() -> None:
     payload = png(390, 1600, filler=240_000)
-    context_bytes, tokens, raw = result_detail(image_result(payload))
+    block = ToolResultBlock(
+        tool_use_id="t0",
+        parts=(ImagePart(ImageSource(data=payload)),),
+    )
+    context_bytes, tokens, raw = result_detail(block)
     assert tokens == 832
     assert raw > 300_000  # what the old accounting charged
     assert context_bytes == 832 * BYTES_PER_TOKEN
@@ -77,7 +87,8 @@ def test_image_payload_is_not_text_bytes() -> None:
 
 
 def test_text_results_are_unchanged() -> None:
-    block = {"type": "tool_result", "tool_use_id": "t0", "content": "x" * 4_000}
+    text = "x" * 4_000
+    block = ToolResultBlock(tool_use_id="t0", parts=(TextPart(text),), text_value=text)
     assert result_detail(block) == (4_000, 0, 0)
     assert result_bytes(block) == 4_000
 
@@ -112,7 +123,7 @@ def test_session_counts_images_separately(tmp_path: Path) -> None:
     transcript.write_text("\n".join(lines) + "\n")
 
     read = read_session(transcript)
-    report = analyze_session(read, transcript, "t", "main")
+    report = analyze_session(read, transcript, "t", SessionKind.MAIN)
     assert report.image_results == 1
     assert report.image_tokens == 832
     assert report.image_payload_bytes > 300_000
@@ -126,7 +137,7 @@ def test_report_states_the_correction(tmp_path: Path) -> None:
             file="/t/s.jsonl",
             session_id="s",
             corpus="t",
-            kind="main",
+            kind=SessionKind.MAIN,
             cwd="/repo",
             responses=2,
             compactions=0,
@@ -179,7 +190,5 @@ def test_report_states_the_correction(tmp_path: Path) -> None:
     assert "309.0KB of base64 payload is not text" in text
 
 
-def _usage() -> Any:
-    from llm_audit.transcript import Usage
-
+def _usage() -> Usage:
     return Usage(input=10, cache_read=100)

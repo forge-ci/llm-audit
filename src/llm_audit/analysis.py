@@ -16,6 +16,7 @@ import collections
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 
 from .aggregate import bar, human_bytes, pct
@@ -47,7 +48,20 @@ def read_targets(tool: str, command: str, file_path: str) -> list[str]:
     return [m.group(1) for m in PATH_RE.finditer(command)]
 
 
-@dataclass(slots=True)
+class FileEventKind(Enum):
+    READ = "read"
+    WRITE = "write"
+
+
+@dataclass(frozen=True, slots=True)
+class FileEvent:
+    responses_before: int
+    kind: FileEventKind
+    filekey: str
+    exposure: int
+
+
+@dataclass(frozen=True, slots=True)
 class RereadVerdict:
     reads: int = 0
     first_reads: int = 0
@@ -56,41 +70,42 @@ class RereadVerdict:
     exposure_all: int = 0
     exposure_justified: int = 0
     exposure_gratuitous: int = 0
-    worst: list[tuple[str, int, int]] = field(default_factory=list)
+    worst: tuple[tuple[str, int, int], ...] = ()
 
 
 EDIT_TOOLS: frozenset[str] = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 
-Event = tuple[int, str, str, int]  # (responses_before, "read"|"write", filekey, exposure)
 
-
-def _session_events(read: SessionRead) -> list[Event]:
+def _session_events(read: SessionRead) -> list[FileEvent]:
     """Every read and write in one session, keyed by file and ordered later."""
-    events: list[Event] = []
+    events: list[FileEvent] = []
     for result in read.results:
         call = result.call
         exposure = result.size * max(0, read.responses - result.responses_before)
         if call.tool in EDIT_TOOLS:
             key = filekey(call.file_path) if call.file_path else None
             if key:
-                events.append((result.responses_before, "write", key, 0))
+                events.append(FileEvent(result.responses_before, FileEventKind.WRITE, key, 0))
             continue
         if call.tool == "Bash" and call.command:
             for pattern in (_BASH_SEDI, _BASH_WRITE):
                 for match in pattern.finditer(call.command):
                     key = filekey(match.group(1))
                     if key:
-                        events.append((result.responses_before, "write", key, 0))
+                        events.append(
+                            FileEvent(result.responses_before, FileEventKind.WRITE, key, 0)
+                        )
         for target in set(read_targets(call.tool, call.command, call.file_path)):
             key = filekey(target)
             if key:
-                events.append((result.responses_before, "read", key, exposure))
+                events.append(FileEvent(result.responses_before, FileEventKind.READ, key, exposure))
     return events
 
 
 def analyze_rereads(jobs: Iterable[Job]) -> RereadVerdict:
     """Split re-reads into those an edit justified and those nothing did."""
-    verdict = RereadVerdict()
+    reads = first_reads = justified = gratuitous = 0
+    exposure_all = exposure_justified = exposure_gratuitous = 0
     gratuitous_per_file: collections.Counter[str] = collections.Counter()
     rereads_per_file: collections.Counter[str] = collections.Counter()
 
@@ -101,30 +116,39 @@ def analyze_rereads(jobs: Iterable[Job]) -> RereadVerdict:
         events = _session_events(read)
         first_seen: dict[str, int] = {}
         last_write: dict[str, int] = {}
-        for index, kind, key, exposure in sorted(events, key=lambda e: e[0]):
-            if kind == "write":
-                last_write[key] = index
+        for event in sorted(events, key=lambda e: e.responses_before):
+            if event.kind is FileEventKind.WRITE:
+                last_write[event.filekey] = event.responses_before
                 continue
-            verdict.reads += 1
-            verdict.exposure_all += exposure
-            previous = first_seen.get(key)
+            reads += 1
+            exposure_all += event.exposure
+            previous = first_seen.get(event.filekey)
             if previous is None:
-                first_seen[key] = index
-                verdict.first_reads += 1
+                first_seen[event.filekey] = event.responses_before
+                first_reads += 1
                 continue
-            if last_write.get(key, -1) > previous:
-                verdict.justified += 1
-                verdict.exposure_justified += exposure
+            if last_write.get(event.filekey, -1) > previous:
+                justified += 1
+                exposure_justified += event.exposure
             else:
-                verdict.gratuitous += 1
-                verdict.exposure_gratuitous += exposure
-                gratuitous_per_file[key] += exposure
-                rereads_per_file[key] += 1
+                gratuitous += 1
+                exposure_gratuitous += event.exposure
+                gratuitous_per_file[event.filekey] += event.exposure
+                rereads_per_file[event.filekey] += 1
 
-    verdict.worst = [
+    worst = tuple(
         (key, rereads_per_file[key], value) for key, value in gratuitous_per_file.most_common(20)
-    ]
-    return verdict
+    )
+    return RereadVerdict(
+        reads=reads,
+        first_reads=first_reads,
+        justified=justified,
+        gratuitous=gratuitous,
+        exposure_all=exposure_all,
+        exposure_justified=exposure_justified,
+        exposure_gratuitous=exposure_gratuitous,
+        worst=worst,
+    )
 
 
 def render_rereads(verdict: RereadVerdict, top: int = 15) -> str:
@@ -162,7 +186,7 @@ PENDING_RE = re.compile(
 )
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class PollVerdict:
     calls: int = 0
     pending: int = 0
@@ -172,8 +196,8 @@ class PollVerdict:
     exposure_terminal: int = 0
     by_sector: collections.Counter[str] = field(default_factory=collections.Counter)
     by_sector_exposure: collections.Counter[str] = field(default_factory=collections.Counter)
-    streaks: list[tuple[int, Path]] = field(default_factory=list)
-    worst_sessions: list[tuple[int, int, Path]] = field(default_factory=list)
+    streaks: tuple[tuple[int, Path], ...] = ()
+    worst_sessions: tuple[tuple[int, int, Path], ...] = ()
 
 
 def analyze_polls(jobs: Iterable[Job]) -> PollVerdict:
@@ -184,7 +208,13 @@ def analyze_polls(jobs: Iterable[Job]) -> PollVerdict:
     request that re-sent the conversation, which is why the pending count
     matters more than the pending bytes.
     """
-    verdict = PollVerdict()
+    calls = pending_count = terminal_count = 0
+    exposure_all = exposure_pending = exposure_terminal = 0
+    by_sector: collections.Counter[str] = collections.Counter()
+    by_sector_exposure: collections.Counter[str] = collections.Counter()
+    streaks: list[tuple[int, Path]] = []
+    worst_sessions: list[tuple[int, int, Path]] = []
+
     for job in jobs:
         read = read_session(job.path, job.kind, job.since)
         if not read.responses:
@@ -197,32 +227,43 @@ def analyze_polls(jobs: Iterable[Job]) -> PollVerdict:
             if not command or not POLL_RE.search(command):
                 continue
             exposure = result.size * max(0, read.responses - result.responses_before)
-            verdict.calls += 1
-            verdict.exposure_all += exposure
+            calls += 1
+            exposure_all += exposure
             session_all += exposure
             sector = result.call.category
-            verdict.by_sector[sector] += 1
-            verdict.by_sector_exposure[sector] += exposure
+            by_sector[sector] += 1
+            by_sector_exposure[sector] += exposure
             pending = bool(PENDING_RE.search(result.text)) and not TERMINAL_RE.search(result.text)
             if pending:
-                verdict.pending += 1
-                verdict.exposure_pending += exposure
+                pending_count += 1
+                exposure_pending += exposure
                 session_pending += exposure
                 streak += 1
             else:
-                verdict.terminal += 1
-                verdict.exposure_terminal += exposure
+                terminal_count += 1
+                exposure_terminal += exposure
                 if streak > 1:
-                    verdict.streaks.append((streak, job.path))
+                    streaks.append((streak, job.path))
                 streak = 0
         if streak > 1:
-            verdict.streaks.append((streak, job.path))
+            streaks.append((streak, job.path))
         if session_all:
-            verdict.worst_sessions.append((session_pending, session_all, job.path))
+            worst_sessions.append((session_pending, session_all, job.path))
 
-    verdict.streaks.sort(reverse=True)
-    verdict.worst_sessions.sort(reverse=True)
-    return verdict
+    streaks.sort(reverse=True)
+    worst_sessions.sort(reverse=True)
+    return PollVerdict(
+        calls=calls,
+        pending=pending_count,
+        terminal=terminal_count,
+        exposure_all=exposure_all,
+        exposure_pending=exposure_pending,
+        exposure_terminal=exposure_terminal,
+        by_sector=by_sector,
+        by_sector_exposure=by_sector_exposure,
+        streaks=tuple(streaks),
+        worst_sessions=tuple(worst_sessions),
+    )
 
 
 def render_polls(verdict: PollVerdict, top: int = 12) -> str:
@@ -265,11 +306,11 @@ def render_polls(verdict: PollVerdict, top: int = 12) -> str:
 # -------------------------------------------------------------------- when
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class WhenVerdict:
     sessions: int = 0
-    buckets: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
-    counts: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    buckets: tuple[int, int, int, int] = (0, 0, 0, 0)
+    counts: tuple[int, int, int, int] = (0, 0, 0, 0)
 
     @property
     def total(self) -> int:
@@ -284,20 +325,26 @@ def analyze_when(jobs: Iterable[Job], min_requests: int = 20) -> WhenVerdict:
     the first quarter, the prescription is structural: do bulk reading late, or
     in a subagent whose context dies with it.
     """
-    verdict = WhenVerdict()
+    sessions = 0
+    buckets = [0, 0, 0, 0]
+    counts = [0, 0, 0, 0]
     for job in jobs:
         read = read_session(job.path, job.kind, job.since)
         if read.responses < min_requests:
             continue
-        verdict.sessions += 1
+        sessions += 1
         for result in read.results:
             if not result.size:
                 continue
             exposure = result.size * max(0, read.responses - result.responses_before)
             position = min(3, int(4.0 * result.responses_before / read.responses))
-            verdict.buckets[position] += exposure
-            verdict.counts[position] += 1
-    return verdict
+            buckets[position] += exposure
+            counts[position] += 1
+    return WhenVerdict(
+        sessions=sessions,
+        buckets=(buckets[0], buckets[1], buckets[2], buckets[3]),
+        counts=(counts[0], counts[1], counts[2], counts[3]),
+    )
 
 
 def render_when(verdict: WhenVerdict) -> str:
@@ -330,6 +377,8 @@ def render_when(verdict: WhenVerdict) -> str:
 
 
 __all__ = [
+    "FileEvent",
+    "FileEventKind",
     "PollVerdict",
     "RereadVerdict",
     "WhenVerdict",

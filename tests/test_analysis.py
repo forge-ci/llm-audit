@@ -7,10 +7,11 @@ from pathlib import Path
 from helpers import bash, edit, write_calls
 from llm_audit.analysis import analyze_polls, analyze_rereads, analyze_when
 from llm_audit.corpus import Job
+from llm_audit.transcript import SessionKind
 
 
 def jobs(*paths: Path) -> list[Job]:
-    return [Job(p, "test", "main") for p in paths]
+    return [Job(p, "test", SessionKind.MAIN) for p in paths]
 
 
 def test_reread_without_an_edit_is_gratuitous(tmp_path: Path) -> None:

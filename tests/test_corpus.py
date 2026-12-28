@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from llm_audit import corpus
-from llm_audit.corpus import discover, pretty_corpus
+from llm_audit.corpus import SessionKind, discover, pretty_corpus
 
 
 def build_tree(root: Path) -> None:
@@ -26,7 +26,7 @@ def test_subagents_are_discovered_and_tagged(
     build_tree(tmp_path)
     monkeypatch.setattr(corpus, "CLAUDE_PROJECTS", tmp_path)
     jobs = discover([tmp_path / "-home-me-dev-x"])
-    kinds = sorted(job.kind for job in jobs)
+    kinds = sorted(job.kind.value for job in jobs)
     assert kinds == ["main", "subagent", "subagent"]
     assert all(job.corpus == "-home-me-dev-x" for job in jobs)
 
@@ -36,7 +36,7 @@ def test_non_recursive_only_finds_main(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(corpus, "CLAUDE_PROJECTS", tmp_path)
     jobs = discover([tmp_path / "-home-me-dev-x"], recursive=False)
     assert len(jobs) == 1
-    assert jobs[0].kind == "main"
+    assert jobs[0].kind is SessionKind.MAIN
 
 
 def test_missing_path_yields_nothing(tmp_path: Path) -> None:
@@ -58,8 +58,8 @@ def test_scanning_from_the_projects_root_still_finds_main(
     from_root = corpus.discover([tmp_path])
     from_project = corpus.discover([tmp_path / "-home-me-dev-x"])
 
-    assert sorted(j.kind for j in from_root) == ["main", "subagent", "subagent"]
-    assert sorted(j.kind for j in from_project) == ["main", "subagent", "subagent"]
+    assert sorted(j.kind.value for j in from_root) == ["main", "subagent", "subagent"]
+    assert sorted(j.kind.value for j in from_project) == ["main", "subagent", "subagent"]
     # and the slug is the corpus either way, so --corpus filtering still works
     assert {j.corpus for j in from_root} == {"-home-me-dev-x"}
 
