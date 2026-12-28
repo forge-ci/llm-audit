@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Client-side zccache fp cached Python lint via `soldr lint python` (forge-ci/ci.yml#775).
+# Client-side zccache fp cached Python lint (ruff + pyrighter).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CACHE_FILE="${REPO_ROOT}/.cache/soldr-lint-python.fp.json"
+CACHE_FILE="${REPO_ROOT}/.cache/lint-python.fp.json"
 
 NO_CACHE="${LINT_NO_CACHE:-0}"
 FIX_MODE=0
-SOLDR_ARGS=()
 
 for arg in "$@"; do
     case "$arg" in
@@ -16,17 +15,16 @@ for arg in "$@"; do
             ;;
         --fix)
             FIX_MODE=1
-            SOLDR_ARGS+=("$arg")
+            ;;
+        --check)
+            FIX_MODE=0
             ;;
         *)
-            SOLDR_ARGS+=("$arg")
+            echo "lint: unknown argument: $arg" >&2
+            exit 2
             ;;
     esac
 done
-
-if (( FIX_MODE == 0 )) && [[ " ${SOLDR_ARGS[*]} " != *" --check "* ]]; then
-    SOLDR_ARGS+=(--check)
-fi
 
 cd "${REPO_ROOT}"
 
@@ -39,6 +37,7 @@ if (( NO_CACHE == 0 && FIX_MODE == 0 )) && command -v zccache >/dev/null 2>&1; t
         --root "${REPO_ROOT}" \
         --ext py \
         --ext toml \
+        --ext json \
         --exclude .git \
         --exclude .venv \
         --exclude .cache \
@@ -54,7 +53,11 @@ if (( NO_CACHE == 0 && FIX_MODE == 0 )) && command -v zccache >/dev/null 2>&1; t
 fi
 
 lint_rc=0
-soldr lint python "${SOLDR_ARGS[@]}" || lint_rc=$?
+if (( FIX_MODE == 1 )); then
+    uv run ruff format . && uv run ruff check --fix . && uv run pyrighter --baselinemode lock || lint_rc=$?
+else
+    uv run ruff format --check . && uv run ruff check . && uv run pyrighter --baselinemode lock || lint_rc=$?
+fi
 
 if (( USE_FP == 1 )); then
     if (( lint_rc == 0 )); then

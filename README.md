@@ -36,7 +36,7 @@ and its own `usage` row measures the bill.
 ## Install
 
 ```bash
-uv sync                       # dev environment (basedpyright, pytest, ruff)
+uv sync                       # dev environment (pyrighter, pytest, ruff)
 uv tool install .             # or: uv tool install --force .
 llm-audit --help
 ```
@@ -123,6 +123,6 @@ stay quiet. `verdict: OK` means nothing tripped a threshold.
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run basedpyright
+uv run pyrighter --baselinemode lock
 uv run pytest -q
 ```
