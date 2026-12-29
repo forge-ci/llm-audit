@@ -124,7 +124,12 @@ def installed_versions() -> dict[str, ToolVersion]:
         if executable:
             try:
                 done = subprocess.run(
-                    [executable, "--version"], capture_output=True, text=True, timeout=20
+                    [executable, "--version"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=20,
                 )
                 match = re.search(r"(\d+\.\d+\.\d+)", done.stdout or done.stderr or "")
                 installed = match.group(1) if match else None
