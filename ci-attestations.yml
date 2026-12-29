@@ -1,0 +1,17 @@
+# Optional exact-tree Python lint receipts. Tests are never credited by this lane.
+version: 1
+mode: shadow
+lanes:
+  py-static:
+    stage: lint
+    run: [soldr, lint, python, --check]
+    max-age-hours: 24
+gates:
+  python/all/pyrighter: {lane: py-static}
+  python/all/ruff-check: {lane: py-static}
+  python/all/ruff-format: {lane: py-static}
+jobs:
+  ci.yml:lint:
+    - python/all/pyrighter
+    - python/all/ruff-check
+    - python/all/ruff-format

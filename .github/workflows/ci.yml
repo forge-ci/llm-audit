@@ -13,6 +13,54 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    name: Verify lint receipts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      skip_lint: ${{ steps.verify.outputs.skip_lint }}
+    steps:
+      # Keep the candidate outside the verifier's working directory. The
+      # pinned verifier reads policy from the PR base and checks the PR head.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        if: github.event_name == 'pull_request'
+        with:
+          enable-cache: false
+      - name: Verify trusted per-job attestations
+        id: verify
+        if: github.event_name == 'pull_request'
+        run: >-
+          uvx --python 3.13 --from git+https://github.com/forge-ci/ci.yml@f89084d7683fd3313f7850b40ba4ee81337d3cd5
+          ci-lint local-gate verify --repo candidate --trust --github-output
+
+  lint:
+    name: Python lint and type checks
+    needs: [verify]
+    if: ${{ !cancelled() && needs.verify.outputs.skip_lint != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: false
+      - name: Set up Soldr
+        uses: forge-ci/setup-soldr@v0
+      - run: uv sync --frozen
+      - run: soldr lint python --check
+
   check:
     name: Lint, typecheck & test
     runs-on: ubuntu-24.04
@@ -28,12 +76,6 @@ jobs:
 
       - name: Sync dependencies
         run: uv sync --frozen
-
-      - name: Set up Soldr
-        uses: forge-ci/setup-soldr@v0
-
-      - name: Python lint and type checks
-        run: soldr lint python --check
 
       - name: Pytest
         run: uv run pytest -q
