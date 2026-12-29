@@ -29,14 +29,11 @@ jobs:
       - name: Sync dependencies
         run: uv sync --frozen
 
-      - name: Ruff format check
-        run: uv run ruff format --check .
+      - name: Set up Soldr
+        uses: forge-ci/setup-soldr@v0
 
-      - name: Ruff lint check
-        run: uv run ruff check .
-
-      - name: Type check (pyrighter)
-        run: uv run pyrighter --baselinemode lock
+      - name: Python lint and type checks
+        run: soldr lint python --check
 
       - name: Pytest
         run: uv run pytest -q

@@ -54,9 +54,9 @@ fi
 
 lint_rc=0
 if (( FIX_MODE == 1 )); then
-    uv run ruff format . && uv run ruff check --fix . && uv run pyrighter --baselinemode lock || lint_rc=$?
+    soldr lint python --fix || lint_rc=$?
 else
-    uv run ruff format --check . && uv run ruff check . && uv run pyrighter --baselinemode lock || lint_rc=$?
+    soldr lint python --check || lint_rc=$?
 fi
 
 if (( USE_FP == 1 )); then

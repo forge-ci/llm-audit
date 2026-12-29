@@ -121,8 +121,6 @@ stay quiet. `verdict: OK` means nothing tripped a threshold.
 ## Checks
 
 ```bash
-uv run ruff check .
-uv run ruff format --check .
-uv run pyrighter --baselinemode lock
+soldr lint python --check
 uv run pytest -q
 ```
