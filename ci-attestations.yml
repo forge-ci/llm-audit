@@ -4,7 +4,7 @@ mode: shadow
 lanes:
   py-static:
     stage: lint
-    run: [soldr, lint, python, --check]
+    run: [./lint, --no-cache, --check]
     max-age-hours: 24
 gates:
   python/all/pyrighter: {lane: py-static}

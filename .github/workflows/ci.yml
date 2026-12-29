@@ -38,7 +38,7 @@ jobs:
         id: verify
         if: github.event_name == 'pull_request'
         run: >-
-          uvx --python 3.13 --from git+https://github.com/forge-ci/ci.yml@f89084d7683fd3313f7850b40ba4ee81337d3cd5
+          uvx --python 3.13 --from git+https://github.com/forge-ci/ci.yml@f70031d7c9ab77fbd303df15e658def1ac15bc92
           ci-lint local-gate verify --repo candidate --trust --github-output
 
   lint:
